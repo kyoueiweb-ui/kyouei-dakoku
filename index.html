@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="協栄 打刻">
+<title>協栄 打刻</title>
+<style>
+/* 協栄 打刻アプリ v1
+   ・社員証のQRをかざすと、名前・出勤/退勤・時刻を3秒表示する
+   ・打刻データはこの端末の中（IndexedDB）に保存する
+   ・名簿（QRカード登録表.csv）はページに含めない。管理画面から端末に読み込む */
+:root{--blue:#103ac4;--navy:#0a1c54;--in:#0b7a4b;--out:#c25a00;--err:#b3261e;--bg:#f3f6fc}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--navy);
+  font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",system-ui,sans-serif;-webkit-user-select:none;user-select:none;overflow:hidden}
+button{font:inherit;cursor:pointer}
+#app{display:grid;grid-template-rows:auto 1fr auto;height:100%}
+header{background:var(--blue);color:#fff;padding:14px 24px;display:flex;align-items:center;justify-content:space-between}
+header b{font-size:22px;letter-spacing:.08em}
+#state{font-size:14px;opacity:.9}
+main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;padding:24px;align-items:center}
+#clock{text-align:center}
+#date{font-size:clamp(20px,3vw,30px)}
+#time{font-size:clamp(72px,13vw,150px);font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums}
+#guide{font-size:clamp(20px,2.6vw,28px);margin-top:12px}
+#camwrap{position:relative;aspect-ratio:4/3;background:#000;border-radius:16px;overflow:hidden}
+#cam{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#frame{position:absolute;inset:18% 26%;border:4px solid #fff;border-radius:14px;box-shadow:0 0 0 2000px rgba(0,0,0,.25)}
+footer{padding:8px 24px;font-size:13px;color:#56607a;display:flex;justify-content:space-between}
+#result{position:fixed;inset:0;display:none;place-content:center;text-align:center;color:#fff;padding:24px}
+#result.show{display:grid}
+#rName{font-size:clamp(44px,8vw,96px);font-weight:700}
+#rKind{font-size:clamp(56px,11vw,130px);font-weight:800;letter-spacing:.1em}
+#rTime{font-size:clamp(36px,6vw,72px);font-variant-numeric:tabular-nums}
+#rSub{font-size:clamp(18px,2.4vw,26px);margin-top:12px;opacity:.95}
+.in{background:var(--in)}.out{background:var(--out)}.err{background:var(--err)}.dup{background:#4a5470}
+#start,#panel,#pinbox{position:fixed;inset:0;display:none;place-content:center;background:rgba(10,28,84,.96);color:#fff;text-align:center;padding:24px}
+#start.show,#panel.show,#pinbox.show{display:grid}
+.big{font-size:28px;padding:22px 48px;border-radius:14px;border:0;background:#fff;color:var(--blue);font-weight:700;margin-top:20px}
+#panel{place-content:start center;overflow:auto}
+#panel section{background:#fff;color:var(--navy);border-radius:14px;padding:18px 22px;margin:10px auto;width:min(640px,92vw);text-align:left}
+#panel h2{margin:0 0 8px;font-size:20px}
+#panel p{margin:6px 0}
+.btn{font-size:17px;padding:12px 18px;border-radius:10px;border:2px solid var(--blue);background:#fff;color:var(--blue);margin:6px 8px 6px 0;min-height:44px}
+.btn.primary{background:var(--blue);color:#fff}
+.btn.danger{border-color:var(--err);color:var(--err)}
+input[type=password],input[type=tel],input[type=date]{font-size:20px;padding:10px;border-radius:8px;border:2px solid #9aa6c6;width:12em}
+#pinkeys{display:grid;grid-template-columns:repeat(3,80px);gap:10px;justify-content:center;margin-top:14px}
+#pinkeys button{height:70px;font-size:28px;border-radius:12px;border:0}
+#pinshow{font-size:36px;letter-spacing:.4em;min-height:48px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
+@media (max-width:760px){main{grid-template-columns:1fr}#camwrap{max-height:30vh;aspect-ratio:auto}}
+</style>
+</head>
+<body>
+<div id="app">
+  <header><b id="title">株式会社協栄　打刻</b><span id="state">準備中</span></header>
+  <main>
+    <div id="clock">
+      <div id="date"></div>
+      <div id="time">--:--</div>
+      <div id="guide">社員証のQRを枠に合わせてください</div>
+    </div>
+    <div id="camwrap"><video id="cam" playsinline muted autoplay></video><div id="frame"></div></div>
+  </main>
+  <footer><span id="info"></span><span id="ver">v1.0</span></footer>
+</div>
+
+<div id="result"><div id="rName"></div><div id="rKind"></div><div id="rTime"></div><div id="rSub"></div></div>
+
+<div id="start">
+  <div style="font-size:30px;font-weight:700">協栄 打刻</div>
+  <div style="font-size:18px;margin-top:10px">「開始」を押すとカメラが起動します</div>
+  <div><button class="big" id="startBtn">開始</button></div>
+  <div id="startMsg" style="margin-top:16px;font-size:16px"></div>
+</div>
+
+<div id="pinbox">
+  <div style="font-size:22px" id="pinTitle">管理者PIN</div>
+  <div id="pinshow"></div>
+  <div id="pinkeys"></div>
+  <div><button class="btn" id="pinCancel" style="color:#fff;border-color:#fff;background:transparent;margin-top:14px">戻る</button></div>
+</div>
+
+<div id="panel">
+  <section>
+    <h2>管理画面</h2>
+    <p id="pStat"></p>
+    <button class="btn" id="pClose">打刻画面に戻る</button>
+  </section>
+  <section>
+    <h2>1. 名簿（QRカード登録表.csv）</h2>
+    <p id="pRoster"></p>
+    <input type="file" id="rosterFile" accept=".csv,text/csv" style="display:none">
+    <button class="btn primary" id="pRosterBtn">登録表を読み込む</button>
+  </section>
+  <section>
+    <h2>2. 打刻データの書き出し（CSV）</h2>
+    <p>期間：<input type="date" id="dFrom"> 〜 <input type="date" id="dTo"></p>
+    <button class="btn primary" id="pExport">CSVを書き出す</button>
+    <p style="font-size:14px">保存されたCSVを事務所PCに移してください。端末内の記録は消えません。</p>
+  </section>
+  <section>
+    <h2>3. 直近の打刻（20件）</h2>
+    <div id="pRecent"></div>
+  </section>
+  <section>
+    <h2>4. 設定</h2>
+    <p>端末名：<input type="tel" id="devName" style="width:10em" placeholder="現場iPad"> <button class="btn" id="pDevSave">保存</button></p>
+    <button class="btn" id="pPin">PINを変更する</button>
+    <button class="btn" id="pTest">音のテスト</button>
+  </section>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+{
+// ===== 設定 =====
+const SHOW_MS = 3000;        // 結果の表示時間
+const DUP_SEC = 60;          // 同じ人の再読み取りを無視する秒数
+const OUT_WINDOW_H = 18;     // 直前の出勤からこの時間以内なら退勤と判定
+const SCAN_MS = 150;         // 読み取り間隔
+const $ = id => document.getElementById(id);
+
+// ===== 保存（IndexedDB） =====
+let db;
+function openDB(){
+  return new Promise((ok,ng)=>{
+    const r = indexedDB.open('kyoei-dakoku',1);
+    r.onupgradeneeded = () => { const s = r.result.createObjectStore('punch',{keyPath:'id',autoIncrement:true}); s.createIndex('ts','ts'); };
+    r.onsuccess = () => { db = r.result; ok(); };
+    r.onerror = () => ng(r.error);
+  });
+}
+function addPunch(p){
+  return new Promise((ok,ng)=>{ const t = db.transaction('punch','readwrite'); t.objectStore('punch').add(p); t.oncomplete=ok; t.onerror=()=>ng(t.error); });
+}
+function allPunches(){
+  return new Promise((ok,ng)=>{ const r = db.transaction('punch').objectStore('punch').getAll(); r.onsuccess=()=>ok(r.result); r.onerror=()=>ng(r.error); });
+}
+async function requestPersist(){ try{ if(navigator.storage&&navigator.storage.persist) await navigator.storage.persist(); }catch(e){} }
+
+// ===== 名簿（端末のlocalStorageに保存。ページ本体には含めない） =====
+function loadRoster(){ try{ return JSON.parse(localStorage.getItem('roster')||'{}'); }catch(e){ return {}; } }
+function saveRoster(r){ localStorage.setItem('roster', JSON.stringify(r)); }
+function parseRosterCSV(text){
+  const lines = text.replace(/^﻿/,'').split(/\r?\n/).filter(l=>l.trim());
+  const head = lines.shift().split(',').map(s=>s.trim());
+  const iNo = head.indexOf('社員コード'), iName = head.indexOf('名前'), iQR = head.indexOf('QR内容');
+  if(iNo<0||iName<0||iQR<0) throw new Error('列名（社員コード, 名前, QR内容）が見つかりません');
+  const map = {};
+  for(const l of lines){ const c = l.split(','); if(c[iQR]) map[c[iQR].trim()] = {no:c[iNo].trim(), name:c[iName].trim()}; }
+  return map;
+}
+
+// ===== 日付・時刻 =====
+const pad = n => String(n).padStart(2,'0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const hms = d => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+const hm  = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const WD = ['日','月','火','水','木','金','土'];
+
+// ===== 出勤/退勤の判定（直前の記録で決める） =====
+// last: その人の直前の記録 {kind, ms} または null
+function judge(last, nowMs){
+  if(last && (nowMs - last.ms) < DUP_SEC*1000) return 'dup';
+  if(last && last.kind==='出勤' && (nowMs - last.ms) < OUT_WINDOW_H*3600*1000) return '退勤';
+  return '出勤';
+}
+const lastByNo = {};   // 社員コード → 直前の記録
+
+// ===== 音（Web Audio） =====
+let ac;
+function beep(seq){
+  try{
+    ac = ac || new (window.AudioContext||window.webkitAudioContext)();
+    let t = ac.currentTime;
+    for(const [f,d] of seq){ const o=ac.createOscillator(), g=ac.createGain(); o.frequency.value=f; o.connect(g); g.connect(ac.destination);
+      g.gain.setValueAtTime(.25,t); g.gain.exponentialRampToValueAtTime(.001,t+d); o.start(t); o.stop(t+d); t += d+0.06; }
+  }catch(e){}
+}
+const SND = { '出勤':[[1320,.18]], '退勤':[[1320,.14],[1320,.14]], err:[[330,.45]], dup:[[880,.12]] };
+
+// ===== 画面のスリープ防止 =====
+let wake;
+async function keepAwake(){ try{ if('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); }catch(e){} }
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') keepAwake(); });
+
+// ===== 時計 =====
+function tick(){ const d=new Date(); $('date').textContent=`${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日（${WD[d.getDay()]}）`; $('time').textContent=hm(d); }
+setInterval(tick,1000); tick();
+
+// ===== 結果表示 =====
+let busyUntil = 0;
+function show(cls, name, kind, time, sub){
+  const r=$('result'); r.className='show '+cls;
+  $('rName').textContent=name; $('rKind').textContent=kind; $('rTime').textContent=time; $('rSub').textContent=sub||'';
+  busyUntil = Date.now()+SHOW_MS;
+  setTimeout(()=>{ if(Date.now()>=busyUntil) r.className=''; }, SHOW_MS);
+}
+
+// ===== 読み取ったQRの処理 =====
+let lastText='', lastTextMs=0;
+async function onCode(text){
+  const now = new Date(), ms = now.getTime();
+  if(text===lastText && ms-lastTextMs<4000) return;   // 同じカードを枠に置いたままの連続検出は無視
+  lastText=text; lastTextMs=ms;
+  const roster = loadRoster();
+  const p = roster[text.trim()];
+  if(!p){ beep(SND.err); show('err','登録されていないカード','×',hm(now),'事務所に連絡してください'); return; }
+  const kind = judge(lastByNo[p.no], ms);
+  if(kind==='dup'){ beep(SND.dup); const l=lastByNo[p.no]; show('dup',p.name+' さん','打刻済み',hm(new Date(l.ms)),`${l.kind}は記録されています`); return; }
+  const rec = { ts:`${ymd(now)} ${hms(now)}`, ms, no:p.no, name:p.name, kind, device: localStorage.getItem('devName')||'現場iPad' };
+  try{ await addPunch(rec); }catch(e){ beep(SND.err); show('err',p.name+' さん','保存エラー',hm(now),'もう一度かざしてください'); return; }
+  lastByNo[p.no] = {kind, ms};
+  beep(SND[kind]);
+  show(kind==='出勤'?'in':'out', p.name+' さん', kind, hm(now), kind==='出勤'?'ご安全に！':'おつかれさまでした');
+  updateInfo();
+}
+
+// ===== カメラと読み取り =====
+const video=$('cam'), cv=document.createElement('canvas'), cx=cv.getContext('2d',{willReadFrequently:true});
+let detector=null;
+async function startCamera(){
+  const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:'user', width:{ideal:1280}, height:{ideal:960}}});
+  video.srcObject=s; await video.play();
+  if('BarcodeDetector' in window){ try{ const f=await BarcodeDetector.getSupportedFormats(); if(f.includes('qr_code')) detector=new BarcodeDetector({formats:['qr_code']}); }catch(e){} }
+  if(!detector && typeof jsQR!=='function') throw new Error('読み取り部品を読み込めませんでした。Wi-Fiを確認してページを開き直してください');
+  setInterval(scan, SCAN_MS);
+}
+let scanning=false;
+async function scan(){
+  if(scanning || Date.now()<busyUntil || video.readyState<2) return;
+  scanning=true;
+  try{
+    if(detector){ const r=await detector.detect(video); if(r.length) await onCode(r[0].rawValue); }
+    else{
+      const w=640, h=Math.round(video.videoHeight*w/video.videoWidth); cv.width=w; cv.height=h;
+      cx.drawImage(video,0,0,w,h); const img=cx.getImageData(0,0,w,h);
+      const r=jsQR(img.data,w,h,{inversionAttempts:'dontInvert'}); if(r&&r.data) await onCode(r.data);
+    }
+  }catch(e){}
+  scanning=false;
+}
+
+// ===== 起動 =====
+async function updateInfo(){
+  const all = await allPunches(); const today=ymd(new Date());
+  const n = Object.keys(loadRoster()).length;
+  $('info').textContent = `名簿 ${n}名　本日の打刻 ${all.filter(p=>p.ts.startsWith(today)).length}件`;
+  return all;
+}
+async function boot(){
+  $('state').textContent='起動中';
+  await openDB(); await requestPersist();
+  // 直前の記録を復元（再読み込み後も出勤/退勤を正しく判定するため）
+  const all = await updateInfo();
+  for(const p of all){ const l=lastByNo[p.no]; if(!l||p.ms>l.ms) lastByNo[p.no]={kind:p.kind, ms:p.ms}; }
+  if(!Object.keys(loadRoster()).length){ $('state').textContent='名簿未登録：管理画面で登録表を読み込んでください'; }
+  await startCamera(); await keepAwake(); beep([[1,.01]]);
+  $('state').textContent = Object.keys(loadRoster()).length ? '打刻できます' : '名簿未登録';
+}
+$('start').classList.add('show');
+$('startBtn').onclick = async ()=>{
+  $('startMsg').textContent='';
+  try{ await boot(); $('start').classList.remove('show'); }
+  catch(e){ $('startMsg').textContent='起動できません：'+(e.message||e)+'（カメラの許可を確認してください）'; }
+};
+
+// ===== 管理画面（ヘッダーの会社名を3秒長押し → PIN） =====
+async function sha(s){ const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('kyoei:'+s)); return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(''); }
+let pin='', pinMode='enter', pinFirst='';
+const keys=['1','2','3','4','5','6','7','8','9','消','0','OK'];
+$('pinkeys').innerHTML = keys.map(k=>`<button data-k="${k}">${k}</button>`).join('');
+function openPin(mode){ pinMode=mode; pin=''; $('pinshow').textContent=''; $('pinTitle').textContent= mode==='enter'?'管理者PIN（初期値 0000）': mode==='new1'?'新しいPIN（4〜8桁）':'もう一度入力'; $('pinbox').classList.add('show'); }
+$('pinkeys').onclick = async e=>{
+  const k=e.target.dataset.k; if(!k) return;
+  if(k==='消'){ pin=pin.slice(0,-1); }
+  else if(k==='OK'){
+    if(pinMode==='enter'){
+      const saved=localStorage.getItem('pinHash')||await sha('0000');
+      if(await sha(pin)===saved){ $('pinbox').classList.remove('show'); openPanel(); } else { $('pinTitle').textContent='PINが違います'; pin=''; }
+    }else if(pinMode==='new1'){ if(pin.length<4){ $('pinTitle').textContent='4桁以上にしてください'; pin=''; } else { pinFirst=pin; openPin('new2'); return; } }
+    else { if(pin===pinFirst){ localStorage.setItem('pinHash',await sha(pin)); $('pinbox').classList.remove('show'); $('pStat').textContent='PINを変更しました'; } else { openPin('new1'); $('pinTitle').textContent='一致しません。最初から'; } }
+  } else if(pin.length<8){ pin+=k; }
+  $('pinshow').textContent='●'.repeat(pin.length);
+};
+$('pinCancel').onclick=()=>$('pinbox').classList.remove('show');
+let pressT;
+const title=$('title');
+title.addEventListener('pointerdown',()=>{ pressT=setTimeout(()=>openPin('enter'),3000); });
+['pointerup','pointerleave','pointercancel'].forEach(ev=>title.addEventListener(ev,()=>clearTimeout(pressT)));
+
+async function openPanel(){
+  const all = await updateInfo();
+  const n = Object.keys(loadRoster()).length;
+  $('pStat').textContent = `保存件数 ${all.length}件　名簿 ${n}名　端末名 ${localStorage.getItem('devName')||'現場iPad'}`;
+  $('pRoster').textContent = n ? `${n}名を登録済み（読み込み日 ${localStorage.getItem('rosterDate')||'-'}）` : 'まだ登録されていません';
+  const t=new Date(); $('dTo').value=ymd(t); t.setDate(t.getDate()-31); $('dFrom').value=ymd(t);
+  const rec = all.slice(-20).reverse();
+  const esc = s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  $('pRecent').innerHTML = rec.length ? '<table><tr><th>日時</th><th>名前</th><th>区分</th></tr>'+rec.map(p=>`<tr><td>${esc(p.ts)}</td><td>${esc(p.name)}</td><td>${esc(p.kind)}</td></tr>`).join('')+'</table>' : '記録はまだありません';
+  $('devName').value = localStorage.getItem('devName')||'';
+  $('panel').classList.add('show');
+}
+$('pClose').onclick=()=>$('panel').classList.remove('show');
+$('pRosterBtn').onclick=()=>$('rosterFile').click();
+$('rosterFile').onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  try{ const map=parseRosterCSV(await f.text()); const n=Object.keys(map).length; if(!n) throw new Error('名簿が空です');
+    saveRoster(map); localStorage.setItem('rosterDate', ymd(new Date())); $('state').textContent='打刻できます'; await openPanel(); $('pStat').textContent=`名簿を${n}名分読み込みました`; }
+  catch(err){ $('pRoster').textContent='読み込めません：'+err.message; }
+  e.target.value='';
+};
+$('pExport').onclick=async ()=>{
+  const from=$('dFrom').value, to=$('dTo').value;
+  const all=(await allPunches()).filter(p=>{ const d=p.ts.slice(0,10); return (!from||d>=from)&&(!to||d<=to); });
+  const q=s=>`"${String(s).replace(/"/g,'""')}"`;
+  const csv='﻿'+['日時,社員コード,名前,区分,端末'].concat(all.map(p=>[p.ts,p.no,p.name,p.kind,p.device].map(q).join(','))).join('\r\n');
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download=`打刻_${from||'all'}_${to||'all'}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  $('pStat').textContent=`${all.length}件を書き出しました`;
+};
+$('pDevSave').onclick=()=>{ localStorage.setItem('devName',$('devName').value.trim()||'現場iPad'); $('pStat').textContent='端末名を保存しました'; };
+$('pPin').onclick=()=>openPin('new1');
+$('pTest').onclick=()=>{ beep(SND['出勤']); setTimeout(()=>beep(SND['退勤']),600); };
+
+// テスト用に判定関数を公開
+window.__dakoku = { judge, parseRosterCSV };
+}
+</script>
+</body>
+</html>
