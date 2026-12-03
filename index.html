@@ -7,6 +7,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="協栄 打刻">
 <title>協栄 打刻</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#103ac4">
 <style>
 /* 協栄 打刻アプリ v1
    ・社員証のQRをかざすと、名前・出勤/退勤・時刻を3秒表示する
@@ -27,7 +30,8 @@ main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;p
 #time{font-size:clamp(72px,13vw,150px);font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums}
 #guide{font-size:clamp(20px,2.6vw,28px);margin-top:12px}
 #camwrap{position:relative;aspect-ratio:4/3;background:#000;border-radius:16px;overflow:hidden}
-#cam{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#cam{width:100%;height:100%;object-fit:cover}
+#cam.mirror{transform:scaleX(-1)}
 #frame{position:absolute;inset:18% 26%;border:4px solid #fff;border-radius:14px;box-shadow:0 0 0 2000px rgba(0,0,0,.25)}
 footer{padding:8px 24px;font-size:13px;color:#56607a;display:flex;justify-content:space-between}
 #result{position:fixed;inset:0;display:none;place-content:center;text-align:center;color:#fff;padding:24px}
@@ -67,7 +71,7 @@ td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
     </div>
     <div id="camwrap"><video id="cam" playsinline muted autoplay></video><div id="frame"></div></div>
   </main>
-  <footer><span id="info"></span><span id="ver">v1.0</span></footer>
+  <footer><span id="info"></span><span id="ver">v1.3</span></footer>
 </div>
 
 <div id="result"><div id="rName"></div><div id="rKind"></div><div id="rTime"></div><div id="rSub"></div></div>
@@ -95,7 +99,7 @@ td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
   <section>
     <h2>1. 名簿（QRカード登録表.csv）</h2>
     <p id="pRoster"></p>
-    <input type="file" id="rosterFile" accept=".csv,text/csv" style="display:none">
+    <input type="file" id="rosterFile" accept=".csv,text/csv,text/comma-separated-values,text/plain,application/vnd.ms-excel" style="display:none">
     <button class="btn primary" id="pRosterBtn">登録表を読み込む</button>
   </section>
   <section>
@@ -109,9 +113,19 @@ td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
     <div id="pRecent"></div>
   </section>
   <section>
-    <h2>4. 設定</h2>
-    <p>端末名：<input type="tel" id="devName" style="width:10em" placeholder="現場iPad"> <button class="btn" id="pDevSave">保存</button></p>
+    <h2>4. Googleスプレッドシートへの自動送信</h2>
+    <p id="pSync"></p>
+    <p>送信先URL：<input type="url" id="gasUrl" style="width:100%;font-size:15px;padding:8px" placeholder="https://script.google.com/macros/s/……/exec"></p>
+    <p>合言葉：<input type="password" id="gasKey" style="width:12em" autocomplete="off"></p>
+    <button class="btn primary" id="pGasSave">保存して接続テスト</button>
+    <button class="btn" id="pResend">未送信分を今すぐ送る</button>
+    <p style="font-size:14px">送れなかった打刻は端末に残り、1分ごとに自動で送り直します。</p>
+  </section>
+  <section>
+    <h2>5. 設定</h2>
+    <p>端末名：<input type="tel" id="devName" style="width:10em" placeholder="現場スマホ"> <button class="btn" id="pDevSave">保存</button></p>
     <button class="btn" id="pPin">PINを変更する</button>
+    <p>カメラ：<button class="btn" id="pCamBack">外カメラ（背面）</button><button class="btn" id="pCamFront">内カメラ（前面）</button> <span id="pCamNow"></span></p>
     <button class="btn" id="pTest">音のテスト</button>
   </section>
 </div>
@@ -138,6 +152,9 @@ function openDB(){
 }
 function addPunch(p){
   return new Promise((ok,ng)=>{ const t = db.transaction('punch','readwrite'); t.objectStore('punch').add(p); t.oncomplete=ok; t.onerror=()=>ng(t.error); });
+}
+function putPunch(p){
+  return new Promise((ok,ng)=>{ const t = db.transaction('punch','readwrite'); t.objectStore('punch').put(p); t.oncomplete=ok; t.onerror=()=>ng(t.error); });
 }
 function allPunches(){
   return new Promise((ok,ng)=>{ const r = db.transaction('punch').objectStore('punch').getAll(); r.onsuccess=()=>ok(r.result); r.onerror=()=>ng(r.error); });
@@ -214,9 +231,11 @@ async function onCode(text){
   if(!p){ beep(SND.err); show('err','登録されていないカード','×',hm(now),'事務所に連絡してください'); return; }
   const kind = judge(lastByNo[p.no], ms);
   if(kind==='dup'){ beep(SND.dup); const l=lastByNo[p.no]; show('dup',p.name+' さん','打刻済み',hm(new Date(l.ms)),`${l.kind}は記録されています`); return; }
-  const rec = { ts:`${ymd(now)} ${hms(now)}`, ms, no:p.no, name:p.name, kind, device: localStorage.getItem('devName')||'現場iPad' };
+  const dev = localStorage.getItem('devName')||'現場スマホ';
+  const rec = { ts:`${ymd(now)} ${hms(now)}`, ms, no:p.no, name:p.name, kind, device: dev, uid:`${dev}-${p.no}-${ms}`, sent:false };
   try{ await addPunch(rec); }catch(e){ beep(SND.err); show('err',p.name+' さん','保存エラー',hm(now),'もう一度かざしてください'); return; }
   lastByNo[p.no] = {kind, ms};
+  setTimeout(syncNow, 500);
   beep(SND[kind]);
   show(kind==='出勤'?'in':'out', p.name+' さん', kind, hm(now), kind==='出勤'?'ご安全に！':'おつかれさまでした');
   updateInfo();
@@ -225,12 +244,17 @@ async function onCode(text){
 // ===== カメラと読み取り =====
 const video=$('cam'), cv=document.createElement('canvas'), cx=cv.getContext('2d',{willReadFrequently:true});
 let detector=null;
+let scanTimer=null;
+const camMode = () => localStorage.getItem('camMode')||'environment';   // 初期値：外カメラ
 async function startCamera(){
-  const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:'user', width:{ideal:1280}, height:{ideal:960}}});
+  if(video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); }
+  const mode = camMode();
+  const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:mode}, width:{ideal:1280}, height:{ideal:960}}});
   video.srcObject=s; await video.play();
-  if('BarcodeDetector' in window){ try{ const f=await BarcodeDetector.getSupportedFormats(); if(f.includes('qr_code')) detector=new BarcodeDetector({formats:['qr_code']}); }catch(e){} }
+  video.classList.toggle('mirror', mode==='user');   // 内カメラのときだけ鏡のように左右反転して表示
+  if(!detector && 'BarcodeDetector' in window){ try{ const f=await BarcodeDetector.getSupportedFormats(); if(f.includes('qr_code')) detector=new BarcodeDetector({formats:['qr_code']}); }catch(e){} }
   if(!detector && typeof jsQR!=='function') throw new Error('読み取り部品を読み込めませんでした。Wi-Fiを確認してページを開き直してください');
-  setInterval(scan, SCAN_MS);
+  if(!scanTimer) scanTimer=setInterval(scan, SCAN_MS);
 }
 let scanning=false;
 async function scan(){
@@ -247,11 +271,42 @@ async function scan(){
   scanning=false;
 }
 
+// ===== Googleスプレッドシートへの送信 =====
+let syncing=false, lastSyncMsg='';
+const gas = () => ({ url:(localStorage.getItem('gasUrl')||'').trim(), key:localStorage.getItem('gasKey')||'' });
+async function postGas(body){
+  const {url} = gas();
+  const res = await fetch(url, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(body), redirect:'follow'});
+  const j = await res.json();
+  if(!j.ok) throw new Error(j.error||'受付エラー');
+  return j;
+}
+async function syncNow(){
+  const {url,key} = gas();
+  if(!url || syncing || !db) return;
+  syncing=true;
+  try{
+    const all = await allPunches();
+    const todo = all.filter(p=>!p.sent).map(p=>{ if(!p.uid) p.uid=`${p.device}-${p.no}-${p.ms}`; return p; });
+    for(let i=0;i<todo.length;i+=50){
+      const batch = todo.slice(i,i+50);
+      const j = await postGas({key, rows:batch.map(p=>({uid:p.uid, ts:p.ts, no:p.no, name:p.name, kind:p.kind, device:p.device}))});
+      const okIds = new Set(j.ids||[]);
+      for(const p of batch){ if(okIds.has(p.uid)){ p.sent=true; await putPunch(p); } }
+    }
+    lastSyncMsg = `最終送信 ${hms(new Date())}`;
+  }catch(e){ lastSyncMsg = `送信できませんでした（${e.message||e}）。1分後に再送します`; }
+  syncing=false;
+  updateInfo();
+}
+setInterval(syncNow, 60000);
+
 // ===== 起動 =====
 async function updateInfo(){
   const all = await allPunches(); const today=ymd(new Date());
   const n = Object.keys(loadRoster()).length;
-  $('info').textContent = `名簿 ${n}名　本日の打刻 ${all.filter(p=>p.ts.startsWith(today)).length}件`;
+  const unsent = all.filter(p=>!p.sent).length;
+  $('info').textContent = `名簿 ${n}名　本日の打刻 ${all.filter(p=>p.ts.startsWith(today)).length}件` + (gas().url ? `　未送信 ${unsent}件` : '');
   return all;
 }
 async function boot(){
@@ -261,7 +316,7 @@ async function boot(){
   const all = await updateInfo();
   for(const p of all){ const l=lastByNo[p.no]; if(!l||p.ms>l.ms) lastByNo[p.no]={kind:p.kind, ms:p.ms}; }
   if(!Object.keys(loadRoster()).length){ $('state').textContent='名簿未登録：管理画面で登録表を読み込んでください'; }
-  await startCamera(); await keepAwake(); beep([[1,.01]]);
+  await startCamera(); await keepAwake(); beep([[1,.01]]); syncNow();
   $('state').textContent = Object.keys(loadRoster()).length ? '打刻できます' : '名簿未登録';
 }
 $('start').classList.add('show');
@@ -298,13 +353,16 @@ title.addEventListener('pointerdown',()=>{ pressT=setTimeout(()=>openPin('enter'
 async function openPanel(){
   const all = await updateInfo();
   const n = Object.keys(loadRoster()).length;
-  $('pStat').textContent = `保存件数 ${all.length}件　名簿 ${n}名　端末名 ${localStorage.getItem('devName')||'現場iPad'}`;
+  $('pStat').textContent = `保存件数 ${all.length}件　名簿 ${n}名　端末名 ${localStorage.getItem('devName')||'現場スマホ'}`;
   $('pRoster').textContent = n ? `${n}名を登録済み（読み込み日 ${localStorage.getItem('rosterDate')||'-'}）` : 'まだ登録されていません';
   const t=new Date(); $('dTo').value=ymd(t); t.setDate(t.getDate()-31); $('dFrom').value=ymd(t);
   const rec = all.slice(-20).reverse();
   const esc = s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   $('pRecent').innerHTML = rec.length ? '<table><tr><th>日時</th><th>名前</th><th>区分</th></tr>'+rec.map(p=>`<tr><td>${esc(p.ts)}</td><td>${esc(p.name)}</td><td>${esc(p.kind)}</td></tr>`).join('')+'</table>' : '記録はまだありません';
   $('devName').value = localStorage.getItem('devName')||'';
+  $('gasUrl').value = gas().url; $('gasKey').value = gas().key;
+  $('pSync').textContent = gas().url ? `未送信 ${all.filter(p=>!p.sent).length}件　${lastSyncMsg}` : '送信先が未設定です（CSV書き出しだけで運用中）';
+  $('pCamNow').textContent='現在：'+(camMode()==='user'?'内カメラ':'外カメラ');
   $('panel').classList.add('show');
 }
 $('pClose').onclick=()=>$('panel').classList.remove('show');
@@ -320,13 +378,29 @@ $('pExport').onclick=async ()=>{
   const from=$('dFrom').value, to=$('dTo').value;
   const all=(await allPunches()).filter(p=>{ const d=p.ts.slice(0,10); return (!from||d>=from)&&(!to||d<=to); });
   const q=s=>`"${String(s).replace(/"/g,'""')}"`;
-  const csv='﻿'+['日時,社員コード,名前,区分,端末'].concat(all.map(p=>[p.ts,p.no,p.name,p.kind,p.device].map(q).join(','))).join('\r\n');
+  const csv='﻿'+['日時,社員コード,名前,区分,端末,送信済み'].concat(all.map(p=>[p.ts,p.no,p.name,p.kind,p.device,p.sent?'済':'未'].map(q).join(','))).join('\r\n');
   const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
   a.download=`打刻_${from||'all'}_${to||'all'}.csv`; document.body.appendChild(a); a.click(); a.remove();
   $('pStat').textContent=`${all.length}件を書き出しました`;
 };
-$('pDevSave').onclick=()=>{ localStorage.setItem('devName',$('devName').value.trim()||'現場iPad'); $('pStat').textContent='端末名を保存しました'; };
+$('pGasSave').onclick=async ()=>{
+  localStorage.setItem('gasUrl',$('gasUrl').value.trim()); localStorage.setItem('gasKey',$('gasKey').value);
+  if(!gas().url){ $('pSync').textContent='送信先を解除しました'; return; }
+  $('pSync').textContent='接続テスト中…';
+  try{ await postGas({key:gas().key, rows:[]}); await syncNow(); await openPanel(); $('pSync').textContent='接続できました（'+lastSyncMsg+'）'; }
+  catch(e){ $('pSync').textContent='接続できません：'+(e.message||e)+'（URLと合言葉を確認）'; }
+};
+$('pResend').onclick=async ()=>{ await syncNow(); await openPanel(); };
+$('pDevSave').onclick=()=>{ localStorage.setItem('devName',$('devName').value.trim()||'現場スマホ'); $('pStat').textContent='端末名を保存しました'; };
 $('pPin').onclick=()=>openPin('new1');
+async function setCam(mode){
+  localStorage.setItem('camMode',mode);
+  try{ await startCamera(); $('pStat').textContent = (mode==='user'?'内カメラ':'外カメラ')+'に切り替えました'; }
+  catch(e){ $('pStat').textContent='カメラを切り替えられません：'+(e.message||e); }
+  $('pCamNow').textContent='現在：'+(camMode()==='user'?'内カメラ':'外カメラ');
+}
+$('pCamBack').onclick=()=>setCam('environment');
+$('pCamFront').onclick=()=>setCam('user');
 $('pTest').onclick=()=>{ beep(SND['出勤']); setTimeout(()=>beep(SND['退勤']),600); };
 
 // テスト用に判定関数を公開
