@@ -24,6 +24,9 @@ button{font:inherit;cursor:pointer}
 header{background:var(--blue);color:#fff;padding:14px 24px;display:flex;align-items:center;justify-content:space-between}
 header b{font-size:22px;letter-spacing:.08em}
 #state{font-size:14px;opacity:.9}
+#hr{display:flex;gap:16px;align-items:center}
+#batt{font-size:15px;font-weight:700;padding:2px 10px;border-radius:8px;background:rgba(255,255,255,.18);display:none}
+#batt.low{background:#b3261e}
 main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;padding:24px;align-items:center}
 #clock{text-align:center}
 #date{font-size:clamp(20px,3vw,30px)}
@@ -33,6 +36,15 @@ main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;p
 #cam{width:100%;height:100%;object-fit:cover}
 #cam.mirror{transform:scaleX(-1)}
 #frame{position:absolute;inset:18% 26%;border:4px solid #fff;border-radius:14px;box-shadow:0 0 0 2000px rgba(0,0,0,.25)}
+/* v1.4 カメラ切替ボタン（打刻画面） */
+#camSw{position:absolute;right:10px;bottom:10px;z-index:2;font-size:18px;font-weight:700;padding:10px 16px;min-height:52px;border-radius:12px;border:2px solid #fff;background:rgba(10,28,84,.8);color:#fff}
+#camLbl{position:absolute;left:10px;top:10px;z-index:2;font-size:15px;padding:4px 10px;border-radius:8px;background:rgba(10,28,84,.75);color:#fff}
+/* v1.4 打刻確認（直近の打刻を60秒表示） */
+#recent{margin-top:16px;display:flex;flex-direction:column;gap:8px;align-items:center;min-height:0}
+.rc{display:flex;gap:12px;align-items:baseline;padding:8px 18px;border-radius:12px;color:#fff;font-size:clamp(18px,2.4vw,26px);font-weight:700;width:min(100%,560px);justify-content:center}
+.rc.in{background:var(--in)}.rc.out{background:var(--out)}
+.rc .ok{font-size:.85em;background:#fff;color:var(--navy);border-radius:8px;padding:2px 10px}
+.rc.old{opacity:.6}
 footer{padding:8px 24px;font-size:13px;color:#56607a;display:flex;justify-content:space-between}
 #result{position:fixed;inset:0;display:none;place-content:center;text-align:center;color:#fff;padding:24px}
 #result.show{display:grid}
@@ -62,16 +74,18 @@ td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
 </head>
 <body>
 <div id="app">
-  <header><b id="title">株式会社協栄　打刻</b><span id="state">準備中</span></header>
+  <header><b id="title">株式会社協栄　打刻</b><span id="hr"><span id="state">準備中</span><span id="batt"></span></span></header>
   <main>
     <div id="clock">
       <div id="date"></div>
       <div id="time">--:--</div>
       <div id="guide">社員証のQRを枠に合わせてください</div>
+      <div id="recent"></div>
     </div>
-    <div id="camwrap"><video id="cam" playsinline muted autoplay></video><div id="frame"></div></div>
+    <div id="camwrap"><video id="cam" playsinline muted autoplay></video><div id="frame"></div>
+      <span id="camLbl">外カメラ</span><button id="camSw" type="button">⇄ カメラ切替</button></div>
   </main>
-  <footer><span id="info"></span><span id="ver">v1.3</span></footer>
+  <footer><span id="info"></span><span id="ver">v1.7</span></footer>
 </div>
 
 <div id="result"><div id="rName"></div><div id="rKind"></div><div id="rTime"></div><div id="rSub"></div></div>
@@ -135,9 +149,11 @@ td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
 {
 // ===== 設定 =====
 const SHOW_MS = 3000;        // 結果の表示時間
-const DUP_SEC = 60;          // 同じ人の再読み取りを無視する秒数
+const LOCK_MIN = 120;        // 出勤・退勤のあと、この分数は次の打刻を受け付けない（「打刻済み」と表示して記録しない）
 const OUT_WINDOW_H = 18;     // 直前の出勤からこの時間以内なら退勤と判定
 const SCAN_MS = 150;         // 読み取り間隔
+const RECENT_SEC = 60;       // 打刻画面に「打刻済み」を残す秒数
+const RECENT_MAX = 3;        // 打刻画面に並べる最大件数（朝の行列で前の人も確認できるように）
 const $ = id => document.getElementById(id);
 
 // ===== 保存（IndexedDB） =====
@@ -184,7 +200,7 @@ const WD = ['日','月','火','水','木','金','土'];
 // ===== 出勤/退勤の判定（直前の記録で決める） =====
 // last: その人の直前の記録 {kind, ms} または null
 function judge(last, nowMs){
-  if(last && (nowMs - last.ms) < DUP_SEC*1000) return 'dup';
+  if(last && (nowMs - last.ms) < LOCK_MIN*60000) return 'dup';
   if(last && last.kind==='出勤' && (nowMs - last.ms) < OUT_WINDOW_H*3600*1000) return '退勤';
   return '出勤';
 }
@@ -206,6 +222,19 @@ const SND = { '出勤':[[1320,.18]], '退勤':[[1320,.14],[1320,.14]], err:[[330
 let wake;
 async function keepAwake(){ try{ if('wakeLock' in navigator) wake = await navigator.wakeLock.request('screen'); }catch(e){} }
 document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') keepAwake(); });
+
+// ===== 電池残量（Androidのみ。20%以下で充電していなければ赤） =====
+async function battery(){
+  try{
+    if(!navigator.getBattery) return;
+    const b = await navigator.getBattery();
+    const draw = ()=>{ const pct=Math.round(b.level*100), el=$('batt');
+      el.textContent = `電池 ${pct}%` + (b.charging ? '（充電中）' : '');
+      el.classList.toggle('low', pct<=20 && !b.charging); el.style.display='inline-block'; };
+    ['levelchange','chargingchange'].forEach(ev=>b.addEventListener(ev,draw)); draw();
+  }catch(e){}
+}
+battery();
 
 // ===== 時計 =====
 function tick(){ const d=new Date(); $('date').textContent=`${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日（${WD[d.getDay()]}）`; $('time').textContent=hm(d); }
@@ -230,7 +259,7 @@ async function onCode(text){
   const p = roster[text.trim()];
   if(!p){ beep(SND.err); show('err','登録されていないカード','×',hm(now),'事務所に連絡してください'); return; }
   const kind = judge(lastByNo[p.no], ms);
-  if(kind==='dup'){ beep(SND.dup); const l=lastByNo[p.no]; show('dup',p.name+' さん','打刻済み',hm(new Date(l.ms)),`${l.kind}は記録されています`); return; }
+  if(kind==='dup'){ beep(SND.dup); const l=lastByNo[p.no]; show('dup',p.name+' さん','打刻済み',hm(new Date(l.ms)), `${l.kind}は記録されています。次の${l.kind==='出勤'?'退勤':'出勤'}は ${hm(new Date(l.ms+LOCK_MIN*60000))} 以降に打刻できます`); return; }
   const dev = localStorage.getItem('devName')||'現場スマホ';
   const rec = { ts:`${ymd(now)} ${hms(now)}`, ms, no:p.no, name:p.name, kind, device: dev, uid:`${dev}-${p.no}-${ms}`, sent:false };
   try{ await addPunch(rec); }catch(e){ beep(SND.err); show('err',p.name+' さん','保存エラー',hm(now),'もう一度かざしてください'); return; }
@@ -238,8 +267,32 @@ async function onCode(text){
   setTimeout(syncNow, 500);
   beep(SND[kind]);
   show(kind==='出勤'?'in':'out', p.name+' さん', kind, hm(now), kind==='出勤'?'ご安全に！':'おつかれさまでした');
+  addRecent(p.name, kind, ms);
   updateInfo();
 }
+
+// ===== 打刻確認（打刻画面に直近の打刻を60秒だけ表示） =====
+// 名簿や一覧は出さない。表示は最大3件、60秒で自動的に消える
+let recent = [];
+function addRecent(name, kind, ms){
+  recent = recent.filter(r=>r.name!==name);
+  recent.unshift({name, kind, ms});
+  recent = recent.slice(0, RECENT_MAX);
+  renderRecent();
+}
+function renderRecent(){
+  const now = Date.now();
+  recent = recent.filter(r=> now - r.ms < RECENT_SEC*1000);
+  const box = $('recent'); box.textContent='';
+  recent.forEach((r,i)=>{
+    const d=document.createElement('div'); d.className='rc '+(r.kind==='出勤'?'in':'out')+(i?' old':'');
+    const a=document.createElement('span'); a.textContent=r.name+' さん';
+    const b=document.createElement('span'); b.textContent=r.kind+' '+hm(new Date(r.ms));
+    const c=document.createElement('span'); c.className='ok'; c.textContent='✓ 打刻済み';
+    d.append(a,b,c); box.appendChild(d);
+  });
+}
+setInterval(renderRecent, 1000);
 
 // ===== カメラと読み取り =====
 const video=$('cam'), cv=document.createElement('canvas'), cx=cv.getContext('2d',{willReadFrequently:true});
@@ -249,9 +302,14 @@ const camMode = () => localStorage.getItem('camMode')||'environment';   // 初�
 async function startCamera(){
   if(video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); }
   const mode = camMode();
-  const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:mode}, width:{ideal:1280}, height:{ideal:960}}});
+  const size = {width:{ideal:1280}, height:{ideal:960}};
+  let s;
+  // まず指定のカメラを確実に選ぶ（exact）。だめなら近いカメラで起動する（ideal）
+  try{ s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{exact:mode}, ...size}}); }
+  catch(e){ s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:mode}, ...size}}); }
   video.srcObject=s; await video.play();
-  video.classList.toggle('mirror', mode==='user');   // 内カメラのときだけ鏡のように左右反転して表示
+  video.classList.toggle('mirror', mode==='user');   // 内カメラのときだけ鏡のように左右反転して表示（読み取りには影響しない）
+  $('camLbl').textContent = mode==='user' ? '内カメラ' : '外カメラ';
   if(!detector && 'BarcodeDetector' in window){ try{ const f=await BarcodeDetector.getSupportedFormats(); if(f.includes('qr_code')) detector=new BarcodeDetector({formats:['qr_code']}); }catch(e){} }
   if(!detector && typeof jsQR!=='function') throw new Error('読み取り部品を読み込めませんでした。Wi-Fiを確認してページを開き直してください');
   if(!scanTimer) scanTimer=setInterval(scan, SCAN_MS);
@@ -399,12 +457,22 @@ async function setCam(mode){
   catch(e){ $('pStat').textContent='カメラを切り替えられません：'+(e.message||e); }
   $('pCamNow').textContent='現在：'+(camMode()==='user'?'内カメラ':'外カメラ');
 }
+// 打刻画面のカメラ切替ボタン（PIN不要。選んだカメラは次回起動時も使う）
+let camBusy=false;
+$('camSw').onclick=async ()=>{
+  if(camBusy) return; camBusy=true;
+  const next = camMode()==='user' ? 'environment' : 'user';
+  localStorage.setItem('camMode', next);
+  try{ await startCamera(); }
+  catch(e){ localStorage.setItem('camMode', next==='user'?'environment':'user'); try{ await startCamera(); }catch(_){} $('state').textContent='カメラを切り替えられません'; }
+  camBusy=false;
+};
 $('pCamBack').onclick=()=>setCam('environment');
 $('pCamFront').onclick=()=>setCam('user');
 $('pTest').onclick=()=>{ beep(SND['出勤']); setTimeout(()=>beep(SND['退勤']),600); };
 
 // テスト用に判定関数を公開
-window.__dakoku = { judge, parseRosterCSV };
+window.__dakoku = { judge, parseRosterCSV, LOCK_MIN };
 }
 </script>
 </body>
