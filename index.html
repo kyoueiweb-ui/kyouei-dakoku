@@ -69,7 +69,18 @@ input[type=password],input[type=tel],input[type=date]{font-size:20px;padding:10p
 #pinshow{font-size:36px;letter-spacing:.4em;min-height:48px}
 table{border-collapse:collapse;width:100%;font-size:15px}
 td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
-@media (max-width:760px){main{grid-template-columns:1fr}#camwrap{max-height:30vh;aspect-ratio:auto}}
+/* 縦向き：上に時計、下にカメラ */
+@media (orientation:portrait){main{grid-template-columns:1fr;gap:12px;padding:14px;align-content:start}#camwrap{height:30vh;aspect-ratio:auto}#recent{margin-top:10px}.rc{font-size:16px;padding:6px 12px}}
+/* 横向きで高さが低い画面（スマホ横置き）：左に時計、右にカメラ。全体を小さめにして画面に収める */
+@media (orientation:landscape) and (max-height:520px){
+  header{padding:6px 16px}header b{font-size:17px}
+  main{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;padding:8px 14px;min-height:0}
+  #date{font-size:16px}#time{font-size:clamp(48px,15vh,84px)}#guide{font-size:15px;margin-top:4px}
+  #recent{margin-top:8px;gap:4px}.rc{font-size:14px;padding:4px 10px;gap:8px}
+  #camwrap{height:100%;max-height:calc(100vh - 80px);aspect-ratio:auto}
+  #camSw{font-size:14px;min-height:40px;padding:6px 10px}
+  footer{padding:2px 16px;font-size:11px}
+}
 </style>
 </head>
 <body>
@@ -85,7 +96,7 @@ td,th{border-bottom:1px solid #dde3f0;padding:6px 4px;text-align:left}
     <div id="camwrap"><video id="cam" playsinline muted autoplay></video><div id="frame"></div>
       <span id="camLbl">外カメラ</span><button id="camSw" type="button">⇄ カメラ切替</button></div>
   </main>
-  <footer><span id="info"></span><span id="ver">v1.7</span></footer>
+  <footer><span id="info"></span><span id="ver">v1.8</span></footer>
 </div>
 
 <div id="result"><div id="rName"></div><div id="rKind"></div><div id="rTime"></div><div id="rSub"></div></div>
